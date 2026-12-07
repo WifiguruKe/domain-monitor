@@ -1,0 +1,76 @@
+# ============================================================================
+# Blurok SAST - caller for the shared reusable workflow.
+# Place at: .github/workflows/sast.yml
+# The scanners live in the reusable workflow (.github/workflows/sast.yml) in
+# WifiguruKe/devsecops, pinned at @v3. Adjust "rulesets" per language - below.
+#
+# 2026-12-03: ingestion is SPOOL-BASED. This caller needs no DefectDojo
+# credentials and no secrets. The scan jobs write SARIF into
+#   /var/spool/dd-ingest/inbox/<owner>_<repo>/<run_id>-<run_attempt>/
+# on the self-hosted runner, and dd-ingest on 10.4.4.24 drains it every 2 min.
+# Two consequences:
+#   * `runs-on` is REQUIRED. On a GitHub-hosted runner the spool does not exist
+#     and the workflow fails by design (no artifact fallback).
+#   * Ingest also needs an entry in /etc/dd-ingest/config.json. A caller with no
+#     config entry scans happily and its SARIF sits in the spool unclaimed.
+# ============================================================================
+name: SAST
+
+# Verified 2026-11-19: the org does NOT use pull requests and has no branch
+# protection on any default branch — devs push directly, so PR triggers would
+# never fire. Push + weekly cron + manual dispatch instead.
+# Default branches vary: guruPayApi = `develop`, app-BackEnd = `master`,
+# everything else = `main`. Trim `branches:` to the repo's actual default.
+
+on:
+  push:
+    branches: [main]   # trim to the repo's actual default branch
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  schedule:
+    - cron: "17 3 * * 1"    # weekly sweep (Actions-minutes budget: SAST/PLAN.md)
+  workflow_dispatch:       # needed to trigger the first run by hand
+
+concurrency:
+  group: sast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sast:
+    uses: WifiguruKe/devsecops/.github/workflows/sast.yml@v3
+    with:
+      # TypeScript / JavaScript repos (default, matches the bulk of the estate):
+      rulesets: "p/owasp-top-ten p/cwe-top-25"
+      # REQUIRED: run where the dd-ingest spool exists. Labels are a JSON array.
+      # Omitting this sends the job to GitHub-hosted, where the spool is absent
+      # and the workflow fails by design.
+      runs-on: '["self-hosted","linux","x64","sast"]'
+      # engagement-name defaults to the repo name; product is "Blurok Apps"
+      # (both are read by dd-ingest from its own config, not by this workflow)
+    # No secrets needed - ingestion is spool-based. `secrets: inherit` can stay
+    # (harmless) or go.
+
+# ---------------------------------------------------------------------------
+# Per-language ruleset guidance (APPS.md):
+#   TS/JS (guruPayApi, cashier-api, admin-*, customer-app-*, workflows*...):
+#       "p/owasp-top-ten p/cwe-top-25"
+#   PHP customisations (claritylms_configuration_and_edits):
+#       "p/owasp-top-ten p/cwe-top-25"
+#   PHP Moodle snapshots (claritylms-snapshot, safepro-moodle-trainings):
+#       target custom dirs only via scan-paths — framework noise will bury you:
+#       scan-paths: "local/ theme/ config/"
+#   Python (app-BackEnd, portal-crm, qr-survey):
+#       "p/owasp-top-ten p/cwe-top-25"
+#   Kotlin (Field-Agents) / Dart (wifiguru) / Rust (passport): reassess later
+#       (SAST/PLAN.md phase 4).
+#
+# Secret-scanning exclusions are CENTRAL: the reusable workflow writes a shared
+# gitleaks config (node_modules/, vendor/, dist/ allowlisted). A repo that needs
+# more drops in its own .gitleaks.toml, which wins - and which REPLACES the shared
+# rules rather than extending them, so repeat whatever it should keep.
+# Do NOT add a .semgrepignore to a repo: semgrep's built-in default ignores apply
+# only when that file is ABSENT, so adding one silently replaces them.
+# The spool path is contractual: dd-ingest derives <owner>_<repo> and the run
+# key from the directory name. Changing that layout breaks ingest silently.
+# ---------------------------------------------------------------------------
